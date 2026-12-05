@@ -1,36 +1,38 @@
-type StoredValue<T> = {
-  expiresAt: number;
-  value: T;
-};
+import prisma from "../lib/prisma";
+import type { InputJsonValue } from "../generated/prisma/internal/prismaNamespace";
 
-export class TemporaryStore<T> {
-  private readonly values = new Map<string, StoredValue<T>>();
+/**
+ * Single-use, expiring values (OAuth state, passkey challenges), kept in Postgres so every
+ * Worker isolate sees the same data. `consume` deletes the row, so a value can be used once.
+ */
+export class TemporaryStore<T extends InputJsonValue> {
+  constructor(private readonly namespace: string) {}
 
-  set(key: string, value: T, ttlMs: number): void {
-    this.cleanup();
-    this.values.set(key, {
-      value,
-      expiresAt: Date.now() + ttlMs,
+  private key(key: string): string {
+    return `${this.namespace}:${key}`;
+  }
+
+  async set(key: string, value: T, ttlMs: number): Promise<void> {
+    const now = new Date();
+    await prisma.authChallenge.deleteMany({ where: { expiresAt: { lt: now } } });
+    await prisma.authChallenge.create({
+      data: {
+        key: this.key(key),
+        payload: value,
+        expiresAt: new Date(now.getTime() + ttlMs),
+      },
     });
   }
 
-  consume(key: string): T | null {
-    const entry = this.values.get(key);
-    this.values.delete(key);
+  async consume(key: string): Promise<T | null> {
+    const deleted = await prisma.authChallenge
+      .delete({ where: { key: this.key(key) } })
+      .catch(() => null);
 
-    if (!entry || entry.expiresAt < Date.now()) {
+    if (!deleted || deleted.expiresAt.getTime() < Date.now()) {
       return null;
     }
 
-    return entry.value;
-  }
-
-  private cleanup(): void {
-    const now = Date.now();
-    for (const [key, entry] of this.values.entries()) {
-      if (entry.expiresAt < now) {
-        this.values.delete(key);
-      }
-    }
+    return deleted.payload as T;
   }
 }

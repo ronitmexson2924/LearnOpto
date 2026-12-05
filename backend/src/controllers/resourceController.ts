@@ -1,5 +1,6 @@
 import { Response } from "express";
 import prisma from "../lib/prisma";
+import { runInBackground } from "../lib/background";
 import { AuthenticatedRequest } from "../middleware/authMiddleware";
 import { schemas, sendValidationError, validateBody } from "../utils/requestValidation";
 
@@ -64,13 +65,14 @@ export const saveResource = async (req: AuthenticatedRequest, res: Response): Pr
     });
 
     // Update analytics non-blockingly
-    prisma.userAnalytics
-      .upsert({
+    runInBackground(
+      "analytics:save",
+      prisma.userAnalytics.upsert({
         where: { userId },
         update: { totalResourcesSaved: { increment: 1 }, lastActivity: new Date() },
         create: { userId, totalResourcesSaved: 1, lastActivity: new Date() },
       })
-      .catch((err) => console.error("Analytics error:", err));
+    );
 
     res.status(200).json({ resource: savedResource });
   } catch (error) {
@@ -103,12 +105,13 @@ export const deleteSavedResource = async (req: AuthenticatedRequest, res: Respon
     }
 
     // Decrement analytics non-blockingly
-    prisma.userAnalytics
-      .update({
-        where: { userId },
+    runInBackground(
+      "analytics:unsave",
+      prisma.userAnalytics.updateMany({
+        where: { userId, totalResourcesSaved: { gt: 0 } },
         data: { totalResourcesSaved: { decrement: 1 } },
       })
-      .catch(() => null);
+    );
 
     res.status(200).json({ success: true, message: "Deleted successfully" });
   } catch (error) {
@@ -171,7 +174,7 @@ export const logInteraction = async (req: AuthenticatedRequest, res: Response): 
   res.status(200).json({ success: true });
 
   // Fire background db record creation and analytics update
-  Promise.all([
+  runInBackground("interaction", Promise.all([
     prisma.resourceInteraction.create({
       data: {
         userId,
@@ -184,7 +187,5 @@ export const logInteraction = async (req: AuthenticatedRequest, res: Response): 
       update: { totalResourcesViewed: { increment: 1 }, lastActivity: new Date() },
       create: { userId, totalResourcesViewed: 1, lastActivity: new Date() },
     }),
-  ]).catch((err) => {
-    console.error("Background interaction log error:", err);
-  });
+  ]));
 };

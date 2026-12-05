@@ -11,6 +11,8 @@ import { setAuthCookie, signAuthToken } from "../utils/authSession";
 import { schemas, sendValidationError, validateBody, validateEmptyBody } from "../utils/requestValidation";
 import { TemporaryStore } from "../utils/temporaryStore";
 import { sendLoginAlertEmail } from "../services/emailService";
+import { runInBackground } from "../lib/background";
+import { getClientIp } from "../middleware/rateLimiters";
 
 // RP Settings
 const rpName = passkeyConfig.rpName;
@@ -18,8 +20,8 @@ const rpID = passkeyConfig.rpID;
 const expectedOrigin = passkeyConfig.expectedOrigins;
 const passkeyChallengeStore = new TemporaryStore<{
   type: "registration" | "authentication";
-  userId?: string;
-}>();
+  userId: string | null;
+}>("passkey");
 
 type PasskeyRegistrationVerifyRequest = {
   id: string;
@@ -43,16 +45,16 @@ const clearChallengeCookie = (res: Response): void => {
   res.clearCookie("passkey_challenge", authConfig.cookieOptions);
 };
 
-const consumeChallenge = (
+const consumeChallenge = async (
   challenge: unknown,
   expectedType: "registration" | "authentication",
   userId?: string
-): boolean => {
+): Promise<boolean> => {
   if (typeof challenge !== "string" || !challenge) {
     return false;
   }
 
-  const stored = passkeyChallengeStore.consume(challenge);
+  const stored = await passkeyChallengeStore.consume(challenge);
   if (!stored || stored.type !== expectedType) {
     return false;
   }
@@ -159,7 +161,7 @@ export const registerOptions = async (req: Request, res: Response): Promise<void
     });
 
     // Save challenge in a cookie securely for verifying in the next step
-    passkeyChallengeStore.set(
+    await passkeyChallengeStore.set(
       options.challenge,
       { type: "registration", userId },
       passkeyConfig.challengeTtlMs
@@ -196,7 +198,7 @@ export const registerVerify = async (req: Request, res: Response): Promise<void>
     const body = validation.value;
     const expectedChallenge = req.cookies.passkey_challenge;
 
-    if (!consumeChallenge(expectedChallenge, "registration", userId)) {
+    if (!(await consumeChallenge(expectedChallenge, "registration", userId))) {
       clearChallengeCookie(res);
       res.status(400).json({ error: "Challenge expired or not found" });
       return;
@@ -278,9 +280,9 @@ export const authenticateOptions = async (req: Request, res: Response): Promise<
       userVerification: "preferred",
     });
 
-    passkeyChallengeStore.set(
+    await passkeyChallengeStore.set(
       options.challenge,
-      { type: "authentication" },
+      { type: "authentication", userId: null },
       passkeyConfig.challengeTtlMs
     );
     setChallengeCookie(res, options.challenge);
@@ -309,7 +311,7 @@ export const authenticateVerify = async (req: Request, res: Response): Promise<v
     const body = validation.value;
     const expectedChallenge = req.cookies.passkey_challenge;
 
-    if (!consumeChallenge(expectedChallenge, "authentication")) {
+    if (!(await consumeChallenge(expectedChallenge, "authentication"))) {
       clearChallengeCookie(res);
       res.status(400).json({ error: "Challenge expired or not found" });
       return;
@@ -384,12 +386,12 @@ export const authenticateVerify = async (req: Request, res: Response): Promise<v
       setAuthCookie(res, token);
 
       // Asynchronously send Passkey login alert email
-      sendLoginAlertEmail({
+      runInBackground("login-email", sendLoginAlertEmail({
         toEmail: passkey.user.email,
         userName: passkey.user.name || undefined,
         userAgent: req.headers["user-agent"],
-        ipAddress: req.ip || req.socket.remoteAddress,
-      }).catch(() => {});
+        ipAddress: getClientIp(req),
+      }));
 
       res.status(200).json({ verified: true, user: { id: passkey.user.id, email: passkey.user.email, name: passkey.user.name } });
     } else {

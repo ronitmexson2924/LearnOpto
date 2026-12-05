@@ -2,6 +2,7 @@ import { Response } from "express";
 import dns from "dns/promises";
 import net from "net";
 import prisma from "../lib/prisma";
+import { runInBackground } from "../lib/background";
 import { geminiKeyManager } from "../lib/geminiKeyManager";
 import { AuthenticatedRequest } from "../middleware/authMiddleware";
 import { searchQuotaConfig } from "../config/security";
@@ -175,6 +176,34 @@ const getHostnameForNetworkCheck = (hostname: string): string => {
   return hostname.replace(/^\[(.*)\]$/, "$1");
 };
 
+// Resolve A/AAAA records. Uses node:dns when available, else DNS-over-HTTPS (Cloudflare 1.1.1.1).
+const resolveHostAddresses = async (hostname: string): Promise<string[]> => {
+  try {
+    const records = await dns.lookup(hostname, { all: true, verbatim: false });
+    return records.map(({ address }) => address);
+  } catch {
+    // fall through to DoH
+  }
+
+  const lookup = async (type: "A" | "AAAA"): Promise<string[]> => {
+    try {
+      const response = await fetch(
+        `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(hostname)}&type=${type}`,
+        { headers: { Accept: "application/dns-json" } }
+      );
+      if (!response.ok) return [];
+      const body = (await response.json()) as { Answer?: { type: number; data: string }[] };
+      const wanted = type === "A" ? 1 : 28;
+      return (body.Answer || []).filter((answer) => answer.type === wanted).map((answer) => answer.data);
+    } catch {
+      return [];
+    }
+  };
+
+  const [v4, v6] = await Promise.all([lookup("A"), lookup("AAAA")]);
+  return [...v4, ...v6];
+};
+
 const isPublicHttpUrl = async (url: URL): Promise<boolean> => {
   if (url.protocol !== "http:" && url.protocol !== "https:") return false;
   if (url.username || url.password) return false;
@@ -186,12 +215,8 @@ const isPublicHttpUrl = async (url: URL): Promise<boolean> => {
     return !isBlockedNetworkAddress(hostname);
   }
 
-  try {
-    const addresses = await dns.lookup(hostname, { all: true, verbatim: false });
-    return addresses.length > 0 && addresses.every(({ address }) => !isBlockedNetworkAddress(address));
-  } catch {
-    return false;
-  }
+  const addresses = await resolveHostAddresses(hostname);
+  return addresses.length > 0 && addresses.every((address) => !isBlockedNetworkAddress(address));
 };
 
 const fetchUrlHeaders = async (
@@ -367,8 +392,9 @@ Do not include any markdown formatting or extra conversational text, output only
     });
 
     // Increment analytics non-blockingly
-    prisma.userAnalytics
-      .upsert({
+    runInBackground(
+      "analytics:search",
+      prisma.userAnalytics.upsert({
         where: { userId },
         update: {
           totalSearches: { increment: 1 },
@@ -380,7 +406,7 @@ Do not include any markdown formatting or extra conversational text, output only
           lastActivity: new Date(),
         },
       })
-      .catch((err) => console.error("Analytics update error:", err));
+    );
 
     res.status(200).json({ resources: searchHistory.resources });
   } catch (error) {
@@ -399,11 +425,15 @@ export const getHistory = async (req: AuthenticatedRequest, res: Response): Prom
     }
 
     // Scope to the authenticated user strictly
+    // Bounded: the dashboard shows recent searches, and an unbounded query grows with every search.
+    const requested = Number.parseInt(String(req.query.limit ?? ""), 10);
+    const limit = Number.isFinite(requested) && requested > 0 ? Math.min(requested, 100) : 30;
     const history = await prisma.searchHistory.findMany({
       where: { userId },
       orderBy: { createdAt: "desc" },
+      take: limit,
       include: {
-        resources: true,
+        resources: { orderBy: { createdAt: "asc" } },
       },
     });
 

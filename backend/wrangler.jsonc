@@ -1,0 +1,47 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "learnopto",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+
+  // The React app (frontend/dist) is served as static assets; only /api and /health run the Worker.
+  "assets": {
+    "directory": "../frontend/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/health"]
+  },
+
+  "routes": [
+    { "pattern": "learnopto.site", "custom_domain": true },
+    { "pattern": "www.learnopto.site", "custom_domain": true }
+  ],
+
+  "observability": { "enabled": true },
+
+  // Non-secret configuration. Secrets (JWT_SECRET, DATABASE_URL, GEMINI_API_KEYS, OAuth client
+  // secrets, RESEND_API_KEY) are set with `wrangler secret put` or in the dashboard.
+  "vars": {
+    "NODE_ENV": "production",
+    "FRONTEND_URL": "https://learnopto.site",
+    "ALLOWED_ORIGINS": "https://learnopto.site,https://www.learnopto.site",
+    "GOOGLE_REDIRECT_URI": "https://learnopto.site/api/auth/google/callback",
+    "GITHUB_REDIRECT_URI": "https://learnopto.site/api/auth/github/callback",
+    "RP_ID": "learnopto.site",
+    "WEBAUTHN_EXPECTED_ORIGINS": "https://learnopto.site,https://www.learnopto.site",
+    "AUTH_COOKIE_SAME_SITE": "lax",
+    // Share the session (and OAuth state) between learnopto.site and www.learnopto.site
+    "AUTH_COOKIE_DOMAIN": "learnopto.site"
+  },
+
+  // Shared counters across all Worker isolates (period must be 10 or 60 seconds).
+  "ratelimits": [
+    { "name": "RL_GLOBAL", "namespace_id": "1001", "simple": { "limit": 120, "period": 60 } },
+    { "name": "RL_LOGIN", "namespace_id": "1002", "simple": { "limit": 5, "period": 60 } },
+    { "name": "RL_REGISTER", "namespace_id": "1003", "simple": { "limit": 3, "period": 60 } },
+    { "name": "RL_PASSKEY", "namespace_id": "1004", "simple": { "limit": 10, "period": 60 } },
+    { "name": "RL_SEARCH", "namespace_id": "1005", "simple": { "limit": 7, "period": 60 } },
+    { "name": "RL_RECOMMEND", "namespace_id": "1006", "simple": { "limit": 10, "period": 60 } }
+  ]
+}

@@ -1,7 +1,7 @@
-import "dotenv/config";
+import { httpServerHandler } from "cloudflare:node";
 
 if (!process.env.JWT_SECRET) {
-  throw new Error("FATAL: JWT_SECRET environment variable is missing in .env. Startup aborted.");
+  throw new Error("FATAL: JWT_SECRET is not configured. Startup aborted.");
 }
 
 if (process.env.NODE_ENV === "production" && process.env.JWT_SECRET.length < 32) {
@@ -17,58 +17,55 @@ import searchRoutes from "./routes/searchRoutes";
 import passkeyRoutes from "./routes/passkeyRoutes";
 import resourceRoutes from "./routes/resourceRoutes";
 import userRoutes from "./routes/userRoutes";
+import recommendationRoutes from "./routes/recommendationRoutes";
 import { globalApiLimiter } from "./middleware/rateLimiters";
 import { appConfig } from "./config/security";
+import { prismaRequestScope } from "./lib/prisma";
 
 const app = express();
-const PORT = process.env.PORT || 3000;
+const PORT = 3000;
 
-// Number of reverse proxies in front of the app (Render = 1, Netlify /api proxy + Render = 2),
-// so req.ip is the real client IP for rate limiting instead of the proxy's address.
-app.set("trust proxy", appConfig.trustProxyHops);
-
-// Security headers
+// The frontend and API share one origin on Cloudflare; the client IP comes from CF-Connecting-IP.
+app.disable("x-powered-by");
 app.use(helmet());
 
-// Health check (outside /api so it isn't rate limited)
 app.get("/health", (_req, res) => {
   res.status(200).send("ok");
 });
 
-// Rate Limiting
 app.use("/api/", globalApiLimiter);
 
-app.use(cors({
-  origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean | string) => void) => {
-    if (!origin) return callback(null, true);
-    const cleaned = origin.replace(/\/+$/, "");
-    if (appConfig.allowedOrigins.includes(cleaned)) {
-      return callback(null, cleaned);
-    }
-    // Unknown origin: send no CORS headers so the browser blocks the response
-    callback(null, false);
-  },
-  credentials: true,
-}));
+app.use(
+  cors({
+    origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean | string) => void) => {
+      if (!origin) return callback(null, true);
+      const cleaned = origin.replace(/\/+$/, "");
+      if (appConfig.allowedOrigins.includes(cleaned)) {
+        return callback(null, cleaned);
+      }
+      // Unknown origin: send no CORS headers so the browser blocks the response
+      callback(null, false);
+    },
+    credentials: true,
+  })
+);
 
 app.use(express.json({ limit: appConfig.jsonBodyLimit, strict: true }));
 app.use(cookieParser());
+// After body parsing, so every route handler runs inside the per-request database scope.
+app.use(prismaRequestScope);
 
 app.use("/api/auth", authRoutes);
 app.use("/api/search", searchRoutes);
 app.use("/api/passkeys", passkeyRoutes);
 app.use("/api/resources", resourceRoutes);
 app.use("/api/user", userRoutes);
+app.use("/api/recommendations", recommendationRoutes);
 
-const server = app.listen(PORT, () => {
-  console.log(`Server running on http://localhost:${PORT}`);
+app.use("/api/", (_req, res) => {
+  res.status(404).json({ error: "Not found" });
 });
 
-server.on('error', (err: Error) => {
-  console.error("Server error:", err);
-});
+app.listen(PORT);
 
-
-process.on('unhandledRejection', (reason, promise) => {
-  console.error('Unhandled Rejection at:', promise, 'reason:', reason);
-});
+export default httpServerHandler({ port: PORT });

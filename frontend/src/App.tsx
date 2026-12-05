@@ -133,20 +133,21 @@ const AnimatedRoutes = () => {
   }, []);
 
   return (
-    <Suspense fallback={<PageLoader />}>
-      <AnimatePresence mode="wait">
-        <motion.div
-          key={normalizePath(path)}
-          initial={{ opacity: 0, y: 10, filter: "blur(4px)" }}
-          animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
-          exit={{ opacity: 0, y: -10, filter: "blur(4px)" }}
-          transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-          className="w-full flex-1 flex flex-col"
-        >
-          {renderPage(path)}
-        </motion.div>
-      </AnimatePresence>
-    </Suspense>
+    <AnimatePresence mode="wait">
+      <motion.div
+        key={normalizePath(path)}
+        initial={{ opacity: 0, y: 10, filter: "blur(4px)" }}
+        animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
+        exit={{ opacity: 0, y: -10, filter: "blur(4px)" }}
+        transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+        className="w-full flex-1 flex flex-col"
+      >
+        {/* Suspense sits inside the animated wrapper: if a lazy page suspends while the wrapper
+            mounts, the wrapper still commits and runs its enter animation instead of staying at
+            opacity 0. */}
+        <Suspense fallback={<PageLoader />}>{renderPage(path)}</Suspense>
+      </motion.div>
+    </AnimatePresence>
   );
 };
 
