@@ -1,10 +1,12 @@
 datasource db {
   provider = "postgresql"
-  url      = env("DATABASE_URL")
 }
 
 generator client {
-  provider = "prisma-client-js"
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  runtime      = "cloudflare"
+  moduleFormat = "esm"
 }
 
 model User {
@@ -36,8 +38,9 @@ model User {
   resourceInteractions ResourceInteraction[]
   passkeys             PasskeyCredential[]
 
-  preferences UserPreference?
-  analytics   UserAnalytics?
+  preferences     UserPreference?
+  analytics       UserAnalytics?
+  recommendation  UserRecommendation?
 
   @@unique([provider, providerId])
   @@index([email])
@@ -62,7 +65,7 @@ model SearchHistory {
 
   resources SearchResource[]
 
-  @@index([userId])
+  @@index([userId, createdAt])
   @@index([query])
   @@index([createdAt])
 }
@@ -170,6 +173,27 @@ model ResourceInteraction {
 
   @@index([userId])
   @@index([resourceUrl])
+}
+
+// Short-lived, single-use values (OAuth state, passkey challenges). Stored in the DB instead of
+// process memory because Cloudflare Workers run many isolates that do not share memory.
+model AuthChallenge {
+  key       String   @id
+  payload   Json
+  expiresAt DateTime
+
+  @@index([expiresAt])
+}
+
+// Cached per-user recommendations, regenerated when the user's search topics change.
+model UserRecommendation {
+  id          String   @id @default(uuid())
+  userId      String   @unique
+  topics      Json
+  signature   String
+  generatedAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 model PasskeyCredential {

@@ -23,15 +23,14 @@ const parseSizeLimit = (name: string, fallback: string): string => {
   return /^\d+(b|kb|mb)?$/.test(normalized) ? normalized : fallback;
 };
 
+// The frontend and API are served from the same origin, so the auth cookie is first-party and
+// "lax" works everywhere (and blocks cross-site form CSRF). Override with AUTH_COOKIE_SAME_SITE.
 const parseSameSite = (value?: string): CookieOptions["sameSite"] => {
-  if (!value) return process.env.NODE_ENV === "production" ? "none" : "lax";
-
-  const normalized = value.toLowerCase();
+  const normalized = value?.toLowerCase();
   if (normalized === "strict" || normalized === "lax" || normalized === "none") {
     return normalized as CookieOptions["sameSite"];
   }
-
-  return process.env.NODE_ENV === "production" ? "none" : "lax";
+  return "lax";
 };
 
 const parseUrl = (value: string, name: string): string => {
@@ -97,6 +96,7 @@ const allowedOrigins = Array.from(
     "http://localhost:8080",
     "http://127.0.0.1:8080",
     "http://localhost:3000",
+    "http://localhost:8787",
   ])
 );
 
@@ -119,7 +119,6 @@ export const appConfig = {
   frontendUrl,
   allowedOrigins,
   jsonBodyLimit: parseSizeLimit("JSON_BODY_LIMIT", "32kb"),
-  trustProxyHops: parsePositiveInt("TRUST_PROXY_HOPS", 1),
   googleRedirectUri: parseUrl(
     process.env.GOOGLE_REDIRECT_URI || "http://localhost:3000/api/auth/google/callback",
     "GOOGLE_REDIRECT_URI"
@@ -130,17 +129,9 @@ export const appConfig = {
   ),
 };
 
-export const rateLimitConfig = {
-  globalWindowMs: parsePositiveInt("GLOBAL_RATE_LIMIT_WINDOW_MS", 15 * 60 * 1000),
-  globalMax: parsePositiveInt("GLOBAL_RATE_LIMIT_MAX", 100),
-  loginWindowMs: parsePositiveInt("LOGIN_RATE_LIMIT_WINDOW_MS", 15 * 60 * 1000),
-  loginMax: parsePositiveInt("LOGIN_RATE_LIMIT_MAX", 10),
-  registrationWindowMs: parsePositiveInt("REGISTRATION_RATE_LIMIT_WINDOW_MS", 60 * 60 * 1000),
-  registrationMax: parsePositiveInt("REGISTRATION_RATE_LIMIT_MAX", 5),
-  passkeyAuthWindowMs: parsePositiveInt("PASSKEY_AUTH_RATE_LIMIT_WINDOW_MS", 15 * 60 * 1000),
-  passkeyAuthMax: parsePositiveInt("PASSKEY_AUTH_RATE_LIMIT_MAX", 20),
-  geminiSearchWindowMs: parsePositiveInt("GEMINI_SEARCH_RATE_LIMIT_WINDOW_MS", 60 * 1000),
-  geminiSearchMax: parsePositiveInt("GEMINI_SEARCH_RATE_LIMIT_MAX", 7),
+export const recommendationConfig = {
+  // How long AI topic suggestions are reused before regenerating (unless search topics change).
+  cacheTtlMs: parsePositiveInt("RECOMMENDATION_CACHE_TTL_MS", 12 * 60 * 60 * 1000),
 };
 
 export const searchQuotaConfig = {

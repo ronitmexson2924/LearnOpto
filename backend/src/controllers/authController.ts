@@ -1,5 +1,5 @@
 import { Request, Response } from "express";
-import bcrypt from "bcrypt";
+import bcrypt from "bcryptjs";
 import prisma from "../lib/prisma";
 import crypto from "crypto";
 import { appConfig, authConfig } from "../config/security";
@@ -7,10 +7,13 @@ import { clearAuthCookie, setAuthCookie, signAuthToken } from "../utils/authSess
 import { schemas, sendValidationError, validateBody, validateEmptyBody } from "../utils/requestValidation";
 import { TemporaryStore } from "../utils/temporaryStore";
 import { sendLoginAlertEmail } from "../services/emailService";
+import { runInBackground } from "../lib/background";
+import { getClientIp } from "../middleware/rateLimiters";
 
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "";
 const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || "";
-const oauthStateStore = new TemporaryStore<{ provider: "google" | "github"; returnUrl?: string }>();
+type OAuthStatePayload = { provider: "google" | "github"; returnUrl: string | null };
+const oauthStateStore = new TemporaryStore<OAuthStatePayload>("oauth");
 
 type RegisterRequest = {
   email: string;
@@ -19,9 +22,9 @@ type RegisterRequest = {
 
 type LoginRequest = RegisterRequest;
 
-const createOAuthState = (provider: "google" | "github", returnUrl?: string): string => {
+const createOAuthState = async (provider: "google" | "github", returnUrl?: string): Promise<string> => {
   const state = `${provider}.${crypto.randomBytes(32).toString("hex")}`;
-  oauthStateStore.set(state, { provider, returnUrl }, authConfig.oauthStateTtlMs);
+  await oauthStateStore.set(state, { provider, returnUrl: returnUrl ?? null }, authConfig.oauthStateTtlMs);
   return state;
 };
 
@@ -36,26 +39,27 @@ const clearOAuthStateCookie = (res: Response): void => {
   res.clearCookie("oauth_state", authConfig.cookieOptions);
 };
 
-const consumeOAuthState = (
+const consumeOAuthState = async (
   queryState: unknown,
   cookieState: unknown,
   provider: "google" | "github"
-): { valid: boolean; returnUrl?: string } => {
+): Promise<{ valid: boolean; returnUrl?: string }> => {
   if (typeof queryState !== "string") {
     return { valid: false };
   }
 
-  const stored = oauthStateStore.consume(queryState);
+  const stored = await oauthStateStore.consume(queryState);
   if (!stored || stored.provider !== provider) {
     return { valid: false };
   }
 
-  // If cookie is present, verify match; otherwise rely on cryptographically secure server store
-  if (typeof cookieState === "string" && cookieState !== queryState) {
+  // The state cookie binds the flow to the browser that started it (blocks login CSRF).
+  // The API and frontend share an origin, so the cookie is always first-party.
+  if (cookieState !== queryState) {
     return { valid: false };
   }
 
-  return { valid: true, returnUrl: stored.returnUrl };
+  return { valid: true, returnUrl: stored.returnUrl ?? undefined };
 };
 
 const getReturnUrlFromRequest = (req: Request): string => {
@@ -122,12 +126,12 @@ export const register = async (req: Request, res: Response): Promise<void> => {
     setAuthCookie(res, token);
 
     // Asynchronously send sign-in / registration confirmation email
-    sendLoginAlertEmail({
+    runInBackground("login-email", sendLoginAlertEmail({
       toEmail: user.email,
       userName: user.name || undefined,
       userAgent: req.headers["user-agent"],
-      ipAddress: req.ip || req.socket.remoteAddress,
-    }).catch(() => {});
+      ipAddress: getClientIp(req),
+    }));
 
     res.status(201).json({ user: { id: user.id, email: user.email } });
   } catch (error) {
@@ -177,12 +181,12 @@ export const login = async (req: Request, res: Response): Promise<void> => {
     setAuthCookie(res, token);
 
     // Asynchronously send sign-in confirmation email
-    sendLoginAlertEmail({
+    runInBackground("login-email", sendLoginAlertEmail({
       toEmail: user.email,
       userName: user.name || undefined,
       userAgent: req.headers["user-agent"],
-      ipAddress: req.ip || req.socket.remoteAddress,
-    }).catch(() => {});
+      ipAddress: getClientIp(req),
+    }));
 
     res.status(200).json({ user: { id: user.id, email: user.email, name: user.name } });
   } catch (error) {
@@ -221,7 +225,7 @@ export const me = async (req: Request, res: Response): Promise<void> => {
   }
 };
 
-export const googleLoginRedirect = (req: Request, res: Response): void => {
+export const googleLoginRedirect = async (req: Request, res: Response): Promise<void> => {
   if (!GOOGLE_CLIENT_ID || !GOOGLE_CLIENT_SECRET) {
     console.error("Google OAuth credentials not configured.");
     redirectToLogin(res, "OAuthNotConfigured");
@@ -229,7 +233,7 @@ export const googleLoginRedirect = (req: Request, res: Response): void => {
   }
 
   const returnUrl = getReturnUrlFromRequest(req);
-  const state = createOAuthState("google", returnUrl);
+  const state = await createOAuthState("google", returnUrl);
   setOAuthStateCookie(res, state);
 
   const scope = "https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile";
@@ -251,7 +255,7 @@ export const googleCallback = async (req: Request, res: Response): Promise<void>
     const { code, state } = req.query;
     const savedState = req.cookies.oauth_state;
 
-    const stateResult = consumeOAuthState(state, savedState, "google");
+    const stateResult = await consumeOAuthState(state, savedState, "google");
     if (!stateResult.valid) {
       clearOAuthStateCookie(res);
       redirectToLogin(res, "InvalidOAuthState");
@@ -281,7 +285,7 @@ export const googleCallback = async (req: Request, res: Response): Promise<void>
       }),
     });
 
-    const tokenData = await tokenResponse.json();
+    const tokenData = (await tokenResponse.json()) as any;
     if (!tokenResponse.ok || !tokenData.access_token) {
       console.error("Token Exchange Error:", tokenData);
       redirectToLogin(res, "GoogleTokenExchangeFailed", returnUrl);
@@ -293,7 +297,7 @@ export const googleCallback = async (req: Request, res: Response): Promise<void>
       headers: { Authorization: `Bearer ${tokenData.access_token}` },
     });
 
-    const profileData = await profileResponse.json();
+    const profileData = (await profileResponse.json()) as any;
     if (!profileResponse.ok || !profileData.email) {
       redirectToLogin(res, "GoogleProfileFetchFailed", returnUrl);
       return;
@@ -334,12 +338,12 @@ export const googleCallback = async (req: Request, res: Response): Promise<void>
     setAuthCookie(res, token);
 
     // Asynchronously send Google login notification email
-    sendLoginAlertEmail({
+    runInBackground("login-email", sendLoginAlertEmail({
       toEmail: user.email,
       userName: user.name || undefined,
       userAgent: req.headers["user-agent"],
-      ipAddress: req.ip || req.socket.remoteAddress,
-    }).catch(() => {});
+      ipAddress: getClientIp(req),
+    }));
 
     // Redirect to login with success flag (so frontend triggers the Granted animation)
     res.redirect(`${returnUrl}/login?success=true`);
@@ -349,7 +353,7 @@ export const googleCallback = async (req: Request, res: Response): Promise<void>
   }
 };
 
-export const githubLoginRedirect = (req: Request, res: Response): void => {
+export const githubLoginRedirect = async (req: Request, res: Response): Promise<void> => {
   const client_id = process.env.GITHUB_CLIENT_ID || "";
   if (!client_id) {
     console.error("GitHub OAuth credentials not configured.");
@@ -358,7 +362,7 @@ export const githubLoginRedirect = (req: Request, res: Response): void => {
   }
 
   const returnUrl = getReturnUrlFromRequest(req);
-  const state = createOAuthState("github", returnUrl);
+  const state = await createOAuthState("github", returnUrl);
   setOAuthStateCookie(res, state);
 
   const authUrl = new URL("https://github.com/login/oauth/authorize");
@@ -378,7 +382,7 @@ export const githubCallback = async (req: Request, res: Response): Promise<void>
     const { code, state } = req.query;
     const savedState = req.cookies.oauth_state;
 
-    const stateResult = consumeOAuthState(state, savedState, "github");
+    const stateResult = await consumeOAuthState(state, savedState, "github");
     if (!stateResult.valid) {
       clearOAuthStateCookie(res);
       redirectToLogin(res, "InvalidOAuthState");
@@ -412,7 +416,7 @@ export const githubCallback = async (req: Request, res: Response): Promise<void>
       }),
     });
 
-    const tokenData = await tokenRes.json();
+    const tokenData = (await tokenRes.json()) as any;
     if (!tokenRes.ok || !tokenData.access_token) {
       console.error("GitHub Token Exchange Failed:", tokenData);
       redirectToLogin(res, "GithubTokenExchangeFailed", returnUrl);
@@ -426,7 +430,7 @@ export const githubCallback = async (req: Request, res: Response): Promise<void>
         "User-Agent": "LearnOpto",
       },
     });
-    const userData = await userRes.json();
+    const userData = (await userRes.json()) as any;
 
     let email = userData.email;
     if (!email) {
@@ -481,12 +485,12 @@ export const githubCallback = async (req: Request, res: Response): Promise<void>
     setAuthCookie(res, token);
 
     // Asynchronously send GitHub login notification email
-    sendLoginAlertEmail({
+    runInBackground("login-email", sendLoginAlertEmail({
       toEmail: user.email,
       userName: user.name || undefined,
       userAgent: req.headers["user-agent"],
-      ipAddress: req.ip || req.socket.remoteAddress,
-    }).catch(() => {});
+      ipAddress: getClientIp(req),
+    }));
 
     res.redirect(`${returnUrl}/login?success=true`);
   } catch (error) {

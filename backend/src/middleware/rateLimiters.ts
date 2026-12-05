@@ -1,49 +1,55 @@
-import rateLimit, { ipKeyGenerator } from "express-rate-limit";
-import { rateLimitConfig } from "../config/security";
+import type { NextFunction, Request, Response } from "express";
+import { env } from "cloudflare:workers";
 import { AuthenticatedRequest } from "./authMiddleware";
 
-const jsonMessage = (error: string) => ({ error });
+// Cloudflare's Rate Limiting binding counts requests across all isolates in a location,
+// unlike an in-memory counter, which each Worker isolate would keep separately.
+// Limits and periods are set in wrangler.jsonc.
+type LimiterName = "RL_GLOBAL" | "RL_LOGIN" | "RL_REGISTER" | "RL_PASSKEY" | "RL_SEARCH" | "RL_RECOMMEND";
 
-export const globalApiLimiter = rateLimit({
-  windowMs: rateLimitConfig.globalWindowMs,
-  limit: rateLimitConfig.globalMax,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: jsonMessage("Too many requests, please try again later"),
-});
+export const getClientIp = (req: Request): string => {
+  const header = req.headers["cf-connecting-ip"];
+  if (typeof header === "string" && header) return header;
+  return req.ip || req.socket?.remoteAddress || "unknown";
+};
 
-export const loginRateLimiter = rateLimit({
-  windowMs: rateLimitConfig.loginWindowMs,
-  limit: rateLimitConfig.loginMax,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: jsonMessage("Too many login attempts, please try again later"),
-});
+const createLimiter =
+  (name: LimiterName, message: string, keyFor: (req: Request) => string = getClientIp) =>
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    const binding = (env as unknown as Cloudflare.Env)[name];
+    if (!binding) {
+      next();
+      return;
+    }
 
-export const registrationRateLimiter = rateLimit({
-  windowMs: rateLimitConfig.registrationWindowMs,
-  limit: rateLimitConfig.registrationMax,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: jsonMessage("Too many registration attempts, please try again later"),
-});
+    try {
+      const { success } = await binding.limit({ key: `${name}:${keyFor(req)}` });
+      if (!success) {
+        res.status(429).json({ error: message });
+        return;
+      }
+    } catch (error) {
+      // Fail open: a limiter outage must not take the API down.
+      console.error(`Rate limiter ${name} failed:`, error);
+    }
+    next();
+  };
 
-export const passkeyAuthenticationRateLimiter = rateLimit({
-  windowMs: rateLimitConfig.passkeyAuthWindowMs,
-  limit: rateLimitConfig.passkeyAuthMax,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: jsonMessage("Too many passkey authentication attempts, please try again later"),
-});
+const userOrIp = (req: Request): string => {
+  const userId = (req as AuthenticatedRequest).userId;
+  return userId ? `user:${userId}` : `ip:${getClientIp(req)}`;
+};
 
-export const geminiSearchRateLimiter = rateLimit({
-  windowMs: rateLimitConfig.geminiSearchWindowMs,
-  limit: rateLimitConfig.geminiSearchMax,
-  standardHeaders: true,
-  legacyHeaders: false,
-  keyGenerator: (req) => {
-    const userId = (req as AuthenticatedRequest).userId;
-    return userId ? `user:${userId}` : ipKeyGenerator(req.ip || "");
-  },
-  message: jsonMessage("Too many search requests, please try again later"),
-});
+export const globalApiLimiter = createLimiter("RL_GLOBAL", "Too many requests, please try again later");
+export const loginRateLimiter = createLimiter("RL_LOGIN", "Too many login attempts, please try again later");
+export const registrationRateLimiter = createLimiter("RL_REGISTER", "Too many registration attempts, please try again later");
+export const passkeyAuthenticationRateLimiter = createLimiter(
+  "RL_PASSKEY",
+  "Too many passkey authentication attempts, please try again later"
+);
+export const geminiSearchRateLimiter = createLimiter("RL_SEARCH", "Too many search requests, please try again later", userOrIp);
+export const recommendationRateLimiter = createLimiter(
+  "RL_RECOMMEND",
+  "Too many recommendation requests, please try again later",
+  userOrIp
+);

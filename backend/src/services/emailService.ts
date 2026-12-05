@@ -1,4 +1,3 @@
-import nodemailer from "nodemailer";
 
 export interface SendLoginAlertOptions {
   toEmail: string;
@@ -8,26 +7,10 @@ export interface SendLoginAlertOptions {
   ipAddress?: string;
 }
 
-const getTransporter = () => {
-  const host = process.env.SMTP_HOST;
-  const port = parseInt(process.env.SMTP_PORT || "587", 10);
-  const user = process.env.SMTP_USER;
-  const pass = process.env.SMTP_PASS;
-
-  if (!host || !user || !pass) {
-    return null;
-  }
-
-  return nodemailer.createTransport({
-    host,
-    port,
-    secure: port === 465, // true for 465, false for other ports
-    auth: {
-      user,
-      pass,
-    },
-  });
-};
+// Emails are sent through Resend's HTTP API: Cloudflare Workers can't use SMTP libraries.
+// Without RESEND_API_KEY the service logs a dry run instead of sending.
+const escapeHtml = (value: string): string =>
+  value.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch] as string);
 
 /**
  * Sends a security login notification email to the user.
@@ -35,13 +18,15 @@ const getTransporter = () => {
  * auth API routes are never interrupted or delayed by email operations.
  */
 export const sendLoginAlertEmail = async (options: SendLoginAlertOptions): Promise<void> => {
-  const { toEmail, userName, loginTime = new Date(), userAgent = "Unknown Device", ipAddress = "Unknown IP" } = options;
+  const { toEmail, userName, loginTime = new Date() } = options;
+  const userAgent = escapeHtml((options.userAgent || "Unknown Device").slice(0, 300));
+  const ipAddress = escapeHtml(options.ipAddress || "Unknown IP");
 
   try {
-    const transporter = getTransporter();
-    const fromAddress = process.env.EMAIL_FROM || `"LearnOpto Security" <no-reply@learnopto.com>`;
+    const apiKey = process.env.RESEND_API_KEY;
+    const fromAddress = process.env.EMAIL_FROM || "LearnOpto Security <no-reply@learnopto.site>";
     const formattedTime = loginTime.toUTCString();
-    const displayName = userName || toEmail.split("@")[0];
+    const displayName = escapeHtml(userName || toEmail.split("@")[0]);
 
     const htmlContent = `
       <!DOCTYPE html>
@@ -103,24 +88,26 @@ export const sendLoginAlertEmail = async (options: SendLoginAlertOptions): Promi
       </html>
     `;
 
-    if (!transporter) {
-      console.log(`\n[EMAIL SERVICE - DRY RUN MODE]`);
-      console.log(`SMTP credentials not set in backend/.env.`);
-      console.log(`Login alert email WOULD be sent to: ${toEmail}`);
-      console.log(`Details: User=${displayName}, Time=${formattedTime}, Device=${userAgent}, IP=${ipAddress}\n`);
+    if (!apiKey) {
+      console.log(`[EMAIL SERVICE - DRY RUN] RESEND_API_KEY not set; skipped login alert for user ${displayName}.`);
       return;
     }
 
-    const mailOptions = {
-      from: fromAddress,
-      to: toEmail,
-      subject: "Security Notification: New Sign-In to LearnOpto",
-      html: htmlContent,
-    };
+    const response = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        from: fromAddress,
+        to: [toEmail],
+        subject: "Security Notification: New Sign-In to LearnOpto",
+        html: htmlContent,
+      }),
+    });
 
-    const info = await transporter.sendMail(mailOptions);
-    console.log(`[EMAIL SERVICE] Login notification email sent successfully to ${toEmail}. MessageId: ${info.messageId}`);
+    if (!response.ok) {
+      console.error(`[EMAIL SERVICE ERROR] Resend responded ${response.status}: ${await response.text()}`);
+    }
   } catch (error) {
-    console.error(`[EMAIL SERVICE ERROR] Failed to send login alert email to ${toEmail}:`, error);
+    console.error("[EMAIL SERVICE ERROR] Failed to send login alert email:", error);
   }
 };

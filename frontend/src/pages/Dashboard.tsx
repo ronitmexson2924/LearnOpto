@@ -11,6 +11,7 @@ import { navigateTo, reloadCurrentPage } from "@/lib/navigation";
 import { SEOHead } from "@/components/seo/SEOHead";
 import { useAuth } from "@/components/auth/AuthContext";
 import { API_BASE_URL } from "@/lib/api";
+import { RecommendationsPanel, recommendationsQueryKey } from "@/components/RecommendationsPanel";
 
 type ResourceType = "youtube" | "podcast" | "documentation" | "course" | "video" | "article" | "audio" | "docs";
 
@@ -286,6 +287,7 @@ export default function Dashboard() {
       setViewMode("results");
       queryClient.invalidateQueries({ queryKey: ["searchHistory"] });
       queryClient.invalidateQueries({ queryKey: ["userAnalytics"] });
+      queryClient.invalidateQueries({ queryKey: recommendationsQueryKey });
     },
     onError: (error) => {
       toast({
@@ -350,6 +352,11 @@ export default function Dashboard() {
     searchMutation.mutate(topic);
   };
 
+  const handleRecommendedTopic = (topic: string) => {
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    handleSearch(topic);
+  };
+
   const handleCreateNewEntry = () => {
     setSearchResults(null);
     setActiveFeedId(null);
@@ -404,9 +411,9 @@ export default function Dashboard() {
     activeFilter === "all"
       ? rawResources
       : rawResources.filter((r) => {
-        if (activeFilter === "video") return r.type === "youtube";
-        if (activeFilter === "audio") return r.type === "podcast";
-        if (activeFilter === "docs") return r.type === "documentation";
+        if (activeFilter === "video") return r.type === "youtube" || r.type === "video";
+        if (activeFilter === "audio") return r.type === "podcast" || r.type === "audio";
+        if (activeFilter === "docs") return r.type === "documentation" || r.type === "docs" || r.type === "article";
         if (activeFilter === "course") return r.type === "course";
         return true;
       });
@@ -587,6 +594,15 @@ export default function Dashboard() {
                       : `No ${activeFilter} resources found.`}
                 </p>
               </div>
+            )}
+
+            {viewMode === "results" && (
+              <RecommendationsPanel
+                onSearchTopic={handleRecommendedTopic}
+                isSearching={searchMutation.isPending}
+                savedMap={savedMap}
+                onToggleSave={(data) => toggleSaveMutation.mutate(data)}
+              />
             )}
           </motion.div>
         </div>

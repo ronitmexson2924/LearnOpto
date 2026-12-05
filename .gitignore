@@ -27,3 +27,12 @@ dist-ssr
 .env
 .env.*
 !.env.example
+# Generated Prisma client
+backend/src/generated/
+.wrangler
+.dev.vars
+
+# graphify: keep the graph and report, not the local cache or machine paths
+graphify-out/cache/
+graphify-out/.graphify_python
+graphify-out/.graphify_root
