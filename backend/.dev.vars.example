@@ -1,0 +1,18 @@
+# Copy to .dev.vars (gitignored) for `npm run dev` (wrangler dev on http://localhost:8787).
+NODE_ENV=development
+JWT_SECRET=replace-with-32-plus-random-characters
+# Neon dev branch connection string (Neon → Connect → pooled)
+DATABASE_URL=
+GEMINI_API_KEYS=
+FRONTEND_URL=http://localhost:8080
+ALLOWED_ORIGINS=http://localhost:8080,http://localhost:8787
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+GOOGLE_REDIRECT_URI=http://localhost:8787/api/auth/google/callback
+GITHUB_CLIENT_ID=
+GITHUB_CLIENT_SECRET=
+GITHUB_REDIRECT_URI=http://localhost:8787/api/auth/github/callback
+RP_ID=localhost
+WEBAUTHN_EXPECTED_ORIGINS=http://localhost:8080,http://localhost:8787
+# Production sets learnopto.site; leave empty locally so cookies stay on localhost.
+AUTH_COOKIE_DOMAIN=

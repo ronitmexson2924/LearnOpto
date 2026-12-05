@@ -13,6 +13,8 @@
     "run_worker_first": ["/api/*", "/health"]
   },
 
+  // www.learnopto.site is 301-redirected to the apex by a zone Redirect Rule (see
+  // docs/DEPLOY_CLOUDFLARE.md), so it never reaches the Worker.
   "routes": [
     { "pattern": "learnopto.site", "custom_domain": true },
     { "pattern": "www.learnopto.site", "custom_domain": true }
