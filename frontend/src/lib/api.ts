@@ -1,8 +1,6 @@
 const envApiUrl = import.meta.env.VITE_API_URL;
 
-// Production builds call the API on the same origin ("/api/..."), which Netlify proxies to Render
-// (see public/_redirects), so the auth cookie is first-party. Local dev talks to the backend directly.
-// VITE_API_URL, when set, overrides both.
-const defaultApiUrl = import.meta.env.DEV ? "http://localhost:3000" : "";
-
-export const API_BASE_URL = (envApiUrl ?? defaultApiUrl).replace(/\/+$/, "");
+// The API is served from the same origin as the site ("/api/..."): in production by the
+// same Cloudflare Worker, and in local dev through the Vite proxy (vite.config.ts), so the
+// auth cookie is always first-party. VITE_API_URL, when set, overrides this.
+export const API_BASE_URL = (envApiUrl ?? "").replace(/\/+$/, "");

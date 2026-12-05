@@ -1,36 +1,36 @@
-type StoredValue<T> = {
-  expiresAt: number;
-  value: T;
-};
+import prisma from "../lib/prisma";
 
-export class TemporaryStore<T> {
-  private readonly values = new Map<string, StoredValue<T>>();
+/**
+ * Single-use, expiring values (OAuth state, WebAuthn challenges) stored in Postgres,
+ * because serverless instances do not share memory.
+ */
+export class TemporaryStore<T extends { userId?: string }> {
+  constructor(private readonly purpose: string) {}
 
-  set(key: string, value: T, ttlMs: number): void {
-    this.cleanup();
-    this.values.set(key, {
-      value,
-      expiresAt: Date.now() + ttlMs,
-    });
-  }
-
-  consume(key: string): T | null {
-    const entry = this.values.get(key);
-    this.values.delete(key);
-
-    if (!entry || entry.expiresAt < Date.now()) {
-      return null;
-    }
-
-    return entry.value;
-  }
-
-  private cleanup(): void {
+  async set(key: string, value: T, ttlMs: number): Promise<void> {
     const now = Date.now();
-    for (const [key, entry] of this.values.entries()) {
-      if (entry.expiresAt < now) {
-        this.values.delete(key);
-      }
+    await prisma.authChallenge.create({
+      data: {
+        key: `${this.purpose}:${key}`,
+        purpose: this.purpose,
+        userId: value.userId ?? null,
+        data: value as object,
+        expiresAt: new Date(now + ttlMs),
+      },
+    });
+    // Opportunistic cleanup of expired rows (about 1 in 20 writes)
+    if (Math.random() < 0.05) {
+      await prisma.authChallenge.deleteMany({ where: { expiresAt: { lt: new Date(now) } } }).catch(() => undefined);
+    }
+  }
+
+  async consume(key: string): Promise<T | null> {
+    try {
+      const row = await prisma.authChallenge.delete({ where: { key: `${this.purpose}:${key}` } });
+      if (row.expiresAt.getTime() < Date.now()) return null;
+      return (row.data as T) ?? null;
+    } catch {
+      return null; // not found or already used
     }
   }
 }

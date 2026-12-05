@@ -1,0 +1,10 @@
+NODE_ENV=development
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/learnopto
+JWT_SECRET=dev-secret-change-me-dev-secret-change-me
+FRONTEND_URL=http://localhost:8787
+ALLOWED_ORIGINS=http://localhost:8787,http://localhost:8080
+GOOGLE_REDIRECT_URI=http://localhost:8787/api/auth/google/callback
+GITHUB_REDIRECT_URI=http://localhost:8787/api/auth/github/callback
+RP_ID=localhost
+AUTH_COOKIE_SAME_SITE=lax
+GEMINI_API_KEYS=

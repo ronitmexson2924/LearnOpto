@@ -11,6 +11,7 @@ import { navigateTo, reloadCurrentPage } from "@/lib/navigation";
 import { SEOHead } from "@/components/seo/SEOHead";
 import { useAuth } from "@/components/auth/AuthContext";
 import { API_BASE_URL } from "@/lib/api";
+import { RecommendationsPanel } from "@/components/RecommendationsPanel";
 
 type ResourceType = "youtube" | "podcast" | "documentation" | "course" | "video" | "article" | "audio" | "docs";
 
@@ -286,6 +287,7 @@ export default function Dashboard() {
       setViewMode("results");
       queryClient.invalidateQueries({ queryKey: ["searchHistory"] });
       queryClient.invalidateQueries({ queryKey: ["userAnalytics"] });
+      queryClient.invalidateQueries({ queryKey: ["recommendations"] });
     },
     onError: (error) => {
       toast({
@@ -484,6 +486,13 @@ export default function Dashboard() {
           <SearchBar ref={searchInputRef} onSearch={handleSearch} isLoading={searchMutation.isPending} />
         </motion.div>
       </div>
+
+      {/* Personalised recommendations based on search history */}
+      <RecommendationsPanel
+        enabled={!!userProfile}
+        onPickTopic={handleSearch}
+        isSearching={searchMutation.isPending}
+      />
 
       {/* Main Grid Layout (Responsive Flex/Grid: stacked on mobile, 2 columns on desktop) */}
       <div className="flex-1 border-t border-border max-w-7xl w-full mx-auto grid grid-cols-1 lg:grid-cols-[1fr_320px] xl:grid-cols-[1fr_360px]">

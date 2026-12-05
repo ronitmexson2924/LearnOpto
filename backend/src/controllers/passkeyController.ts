@@ -11,6 +11,7 @@ import { setAuthCookie, signAuthToken } from "../utils/authSession";
 import { schemas, sendValidationError, validateBody, validateEmptyBody } from "../utils/requestValidation";
 import { TemporaryStore } from "../utils/temporaryStore";
 import { sendLoginAlertEmail } from "../services/emailService";
+import { background } from "../lib/background";
 
 // RP Settings
 const rpName = passkeyConfig.rpName;
@@ -19,7 +20,7 @@ const expectedOrigin = passkeyConfig.expectedOrigins;
 const passkeyChallengeStore = new TemporaryStore<{
   type: "registration" | "authentication";
   userId?: string;
-}>();
+}>("passkey");
 
 type PasskeyRegistrationVerifyRequest = {
   id: string;
@@ -43,16 +44,16 @@ const clearChallengeCookie = (res: Response): void => {
   res.clearCookie("passkey_challenge", authConfig.cookieOptions);
 };
 
-const consumeChallenge = (
+const consumeChallenge = async (
   challenge: unknown,
   expectedType: "registration" | "authentication",
   userId?: string
-): boolean => {
+): Promise<boolean> => {
   if (typeof challenge !== "string" || !challenge) {
     return false;
   }
 
-  const stored = passkeyChallengeStore.consume(challenge);
+  const stored = await passkeyChallengeStore.consume(challenge);
   if (!stored || stored.type !== expectedType) {
     return false;
   }
@@ -145,7 +146,7 @@ export const registerOptions = async (req: Request, res: Response): Promise<void
     const options = await generateRegistrationOptions({
       rpName,
       rpID,
-      userID: new Uint8Array(Buffer.from(user.id)),
+      userID: new TextEncoder().encode(user.id),
       userName: user.email,
       attestationType: "none",
       excludeCredentials: userPasskeys.map((key: any) => ({
@@ -159,7 +160,7 @@ export const registerOptions = async (req: Request, res: Response): Promise<void
     });
 
     // Save challenge in a cookie securely for verifying in the next step
-    passkeyChallengeStore.set(
+    await passkeyChallengeStore.set(
       options.challenge,
       { type: "registration", userId },
       passkeyConfig.challengeTtlMs
@@ -196,7 +197,7 @@ export const registerVerify = async (req: Request, res: Response): Promise<void>
     const body = validation.value;
     const expectedChallenge = req.cookies.passkey_challenge;
 
-    if (!consumeChallenge(expectedChallenge, "registration", userId)) {
+    if (!(await consumeChallenge(expectedChallenge, "registration", userId))) {
       clearChallengeCookie(res);
       res.status(400).json({ error: "Challenge expired or not found" });
       return;
@@ -278,7 +279,7 @@ export const authenticateOptions = async (req: Request, res: Response): Promise<
       userVerification: "preferred",
     });
 
-    passkeyChallengeStore.set(
+    await passkeyChallengeStore.set(
       options.challenge,
       { type: "authentication" },
       passkeyConfig.challengeTtlMs
@@ -309,7 +310,7 @@ export const authenticateVerify = async (req: Request, res: Response): Promise<v
     const body = validation.value;
     const expectedChallenge = req.cookies.passkey_challenge;
 
-    if (!consumeChallenge(expectedChallenge, "authentication")) {
+    if (!(await consumeChallenge(expectedChallenge, "authentication"))) {
       clearChallengeCookie(res);
       res.status(400).json({ error: "Challenge expired or not found" });
       return;
@@ -384,12 +385,12 @@ export const authenticateVerify = async (req: Request, res: Response): Promise<v
       setAuthCookie(res, token);
 
       // Asynchronously send Passkey login alert email
-      sendLoginAlertEmail({
+      background(sendLoginAlertEmail({
         toEmail: passkey.user.email,
         userName: passkey.user.name || undefined,
         userAgent: req.headers["user-agent"],
-        ipAddress: req.ip || req.socket.remoteAddress,
-      }).catch(() => {});
+        ipAddress: (req.headers["cf-connecting-ip"] as string | undefined) || req.ip,
+      }), "login alert email");
 
       res.status(200).json({ verified: true, user: { id: passkey.user.id, email: passkey.user.email, name: passkey.user.name } });
     } else {

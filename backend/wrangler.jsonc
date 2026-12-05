@@ -1,0 +1,33 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // One Worker serves both the React frontend (static assets) and the Express API,
+  // so the site and API share an origin and the auth cookie is first-party.
+  "name": "learnopto",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "../frontend/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": true
+  },
+  "routes": [
+    { "pattern": "learnopto.site", "custom_domain": true },
+    { "pattern": "www.learnopto.site", "custom_domain": true }
+  ],
+  "observability": { "enabled": true },
+  "vars": {
+    "NODE_ENV": "production",
+    "FRONTEND_URL": "https://learnopto.site",
+    "ALLOWED_ORIGINS": "https://learnopto.site,https://www.learnopto.site",
+    "GOOGLE_REDIRECT_URI": "https://learnopto.site/api/auth/google/callback",
+    "GITHUB_REDIRECT_URI": "https://learnopto.site/api/auth/github/callback",
+    "RP_ID": "learnopto.site",
+    "WEBAUTHN_EXPECTED_ORIGINS": "https://learnopto.site,https://www.learnopto.site",
+    "AUTH_COOKIE_SAME_SITE": "lax",
+    "EMAIL_FROM": "LearnOpto Security <no-reply@learnopto.site>"
+  }
+  // Secrets (wrangler secret put): DATABASE_URL, JWT_SECRET, GEMINI_API_KEYS,
+  // GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, RESEND_API_KEY
+}

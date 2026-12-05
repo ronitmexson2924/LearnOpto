@@ -26,4 +26,7 @@ dist-ssr
 # Environment Variables
 .env
 .env.*
-!.env.example
+!.env.examplesrc/generated
+.dev.vars
+.wrangler
+graphify-out/cache/

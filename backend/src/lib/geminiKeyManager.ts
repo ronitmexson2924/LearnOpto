@@ -4,8 +4,14 @@ class GeminiKeyManager {
   private keys: string[] = [];
   private currentIndex: number = 0;
 
-  constructor() {
-    this.reloadKeys();
+  private loaded = false;
+
+  /** Keys are read lazily so the worker's environment is available. */
+  private ensureLoaded(): void {
+    if (!this.loaded) {
+      this.reloadKeys();
+      this.loaded = true;
+    }
   }
 
   /**
@@ -69,8 +75,10 @@ class GeminiKeyManager {
    */
   public async generateContent(
     prompt: string,
-    modelName: string = "gemini-2.5-flash"
+    modelName: string = "gemini-2.5-flash",
+    options: { json?: boolean } = {}
   ): Promise<any> {
+    this.ensureLoaded();
     if (this.keys.length === 0) {
       throw new Error("No Gemini API keys configured on server.");
     }
@@ -87,6 +95,7 @@ class GeminiKeyManager {
         const response = await ai.models.generateContent({
           model: modelName,
           contents: prompt,
+          config: options.json ? { responseMimeType: "application/json" } : undefined,
         });
 
         // On success, advance current index for round-robin load distribution

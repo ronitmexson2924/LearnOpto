@@ -1,0 +1,4 @@
+backend/src/generated/
+frontend/dist/
+**/node_modules/
+.wrangler/

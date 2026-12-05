@@ -50,6 +50,7 @@ Modern passwordless authentication with WebAuthn Passkeys, Google OAuth, and sec
 - ⚡ **Multi-Key API Rotation & Failover:** Automatic load distribution and failover across up to 10 Gemini API keys to guarantee uptime and avoid quota limits.
 - 🔗 **Real-Time Link Health Check:** Automatically verifies URLs via HEAD/GET requests before presenting them to users, filtering out dead links and hallucinations.
 - 🔑 **Passwordless Passkeys & OAuth 2.0:** Support for biometric/hardware WebAuthn Passkeys alongside traditional login and Google Single Sign-On.
+- 🧭 **Personalised Recommendations:** "Recommended for you" topics and resources based on your search history, what similar learners explored, a curriculum graph and trending topics.
 - 📊 **Learning Analytics & History:** Real-time metrics for searches, views, saved bookmarks, and custom media format preferences.
 - ☁️ **Serverless PostgreSQL Database:** Powered by Prisma ORM and hosted on Neon DB serverless SQL.
 - 🎨 **Neo-Brutalist & Modern UI:** Responsive interface crafted with React, Tailwind CSS, Framer Motion, and shadcn/ui.
@@ -175,6 +176,13 @@ npm run dev
 | `DELETE` | `/api/resources/save/:id` | Remove a resource from saved library |
 | `GET` | `/api/user/analytics` | Retrieve learning analytics metrics |
 | `POST` | `/api/user/preferences` | Update resource media format preferences |
+| `GET` | `/api/recommendations` | Personalised topic and resource recommendations |
+
+## ☁️ Deployment
+
+Frontend and API are deployed together as one Cloudflare Worker on `learnopto.site`. See [docs/DEPLOY_CLOUDFLARE.md](docs/DEPLOY_CLOUDFLARE.md).
+
+A code knowledge graph (built with graphify) is in `graphify-out/` — open `graphify-out/graph.html`.
 
 ---
 

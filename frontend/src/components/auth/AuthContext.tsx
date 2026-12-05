@@ -15,7 +15,7 @@ interface AuthContextType {
   user: UserProfile | null;
   isLoading: boolean;
   isAuthenticated: boolean;
-  refetchUser: () => Promise<any>;
+  refetchUser: () => Promise<unknown>;
   logout: () => Promise<void>;
 }
 

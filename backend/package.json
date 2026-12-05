@@ -2,11 +2,15 @@
   "name": "backend",
   "version": "1.0.0",
   "description": "",
-  "main": "index.js",
+  "main": "src/worker.ts",
   "scripts": {
-    "dev": "nodemon --exec ts-node src/index.ts",
-    "build": "prisma generate && tsc",
-    "start": "node dist/index.js",
+    "postinstall": "prisma generate",
+    "generate": "prisma generate",
+    "dev": "wrangler dev",
+    "typecheck": "prisma generate && tsc",
+    "build": "prisma generate && tsc && wrangler deploy --dry-run --outdir dist",
+    "test": "vitest run",
+    "deploy": "wrangler deploy",
     "migrate:deploy": "prisma migrate deploy"
   },
   "keywords": [],
@@ -14,33 +18,33 @@
   "license": "ISC",
   "dependencies": {
     "@google/genai": "^2.8.0",
-    "@prisma/client": "^5.22.0",
+    "@prisma/adapter-pg": "^7.10.1",
+    "@prisma/client": "^7.10.1",
     "@simplewebauthn/server": "^13.3.1",
-    "@types/bcrypt": "^6.0.0",
     "@types/cookie-parser": "^1.4.10",
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
     "@types/jsonwebtoken": "^9.0.10",
     "@types/node": "^25.9.3",
-    "@types/nodemailer": "^8.0.1",
-    "bcrypt": "^6.0.0",
+    "bcryptjs": "^3.0.3",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",
     "dotenv": "^17.4.2",
     "express": "^5.2.1",
     "express-rate-limit": "^8.5.2",
-    "google-auth-library": "^10.7.0",
     "helmet": "^8.2.0",
     "jsonwebtoken": "^9.0.3",
-    "nodemailer": "^9.0.5",
-    "prisma": "^5.22.0",
+    "pg": "^8.23.1",
+    "prisma": "^7.10.1",
     "typescript": "5.5"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261203.1",
+    "@types/pg": "^8.23.1",
     "nodemon": "^3.1.14",
-    "ts-node": "^10.9.2"
+    "ts-node": "^10.9.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.171.0"
   },
-  "prisma": {
-    "schema": "./prisma/schema.prisma"
-  }
+  "type": "module"
 }

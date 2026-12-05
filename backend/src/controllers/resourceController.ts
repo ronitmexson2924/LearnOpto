@@ -1,6 +1,7 @@
 import { Response } from "express";
 import prisma from "../lib/prisma";
 import { AuthenticatedRequest } from "../middleware/authMiddleware";
+import { background } from "../lib/background";
 import { schemas, sendValidationError, validateBody } from "../utils/requestValidation";
 
 type SaveResourceRequest = {
@@ -38,6 +39,11 @@ export const saveResource = async (req: AuthenticatedRequest, res: Response): Pr
       return;
     }
 
+    const alreadySaved = await prisma.savedResource.findUnique({
+      where: { userId_url: { userId, url } },
+      select: { id: true },
+    });
+
     const savedResource = await prisma.savedResource.upsert({
       where: {
         userId_url: {
@@ -63,14 +69,17 @@ export const saveResource = async (req: AuthenticatedRequest, res: Response): Pr
       },
     });
 
-    // Update analytics non-blockingly
-    prisma.userAnalytics
-      .upsert({
-        where: { userId },
-        update: { totalResourcesSaved: { increment: 1 }, lastActivity: new Date() },
-        create: { userId, totalResourcesSaved: 1, lastActivity: new Date() },
-      })
-      .catch((err) => console.error("Analytics error:", err));
+    // Only count a save once per URL (re-saving used to inflate the counter)
+    if (!alreadySaved) {
+      background(
+        prisma.userAnalytics.upsert({
+          where: { userId },
+          update: { totalResourcesSaved: { increment: 1 }, lastActivity: new Date() },
+          create: { userId, totalResourcesSaved: 1, lastActivity: new Date() },
+        }),
+        "analytics update"
+      );
+    }
 
     res.status(200).json({ resource: savedResource });
   } catch (error) {
@@ -103,12 +112,13 @@ export const deleteSavedResource = async (req: AuthenticatedRequest, res: Respon
     }
 
     // Decrement analytics non-blockingly
-    prisma.userAnalytics
-      .update({
-        where: { userId },
+    background(
+      prisma.userAnalytics.updateMany({
+        where: { userId, totalResourcesSaved: { gt: 0 } },
         data: { totalResourcesSaved: { decrement: 1 } },
-      })
-      .catch(() => null);
+      }),
+      "analytics update"
+    );
 
     res.status(200).json({ success: true, message: "Deleted successfully" });
   } catch (error) {
@@ -133,6 +143,7 @@ export const getSavedResources = async (req: AuthenticatedRequest, res: Response
     const savedResources = await prisma.savedResource.findMany({
       where: { userId },
       orderBy: { createdAt: "desc" },
+      take: 200,
     });
 
     res.status(200).json({ resources: savedResources });
@@ -171,7 +182,7 @@ export const logInteraction = async (req: AuthenticatedRequest, res: Response): 
   res.status(200).json({ success: true });
 
   // Fire background db record creation and analytics update
-  Promise.all([
+  background(Promise.all([
     prisma.resourceInteraction.create({
       data: {
         userId,
@@ -184,7 +195,5 @@ export const logInteraction = async (req: AuthenticatedRequest, res: Response): 
       update: { totalResourcesViewed: { increment: 1 }, lastActivity: new Date() },
       create: { userId, totalResourcesViewed: 1, lastActivity: new Date() },
     }),
-  ]).catch((err) => {
-    console.error("Background interaction log error:", err);
-  });
+  ]), "interaction log");
 };

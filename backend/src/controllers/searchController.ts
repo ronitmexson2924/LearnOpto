@@ -1,8 +1,8 @@
 import { Response } from "express";
-import dns from "dns/promises";
-import net from "net";
 import prisma from "../lib/prisma";
 import { geminiKeyManager } from "../lib/geminiKeyManager";
+import { background } from "../lib/background";
+import { isIP, resolvesToPublicAddresses } from "../utils/network";
 import { AuthenticatedRequest } from "../middleware/authMiddleware";
 import { searchQuotaConfig } from "../config/security";
 import { schemas, sendValidationError, validateBody } from "../utils/requestValidation";
@@ -89,6 +89,40 @@ const consumeDailySearchQuota = async (
   };
 };
 
+/** Pull the JSON array out of a model reply that may be wrapped in ``` fences or prose. */
+export const extractJsonArray = (text: string): string => {
+  const unfenced = text.replace(/```(?:json)?/gi, "").trim();
+  const start = unfenced.indexOf("[");
+  const end = unfenced.lastIndexOf("]");
+  return start !== -1 && end > start ? unfenced.slice(start, end + 1) : unfenced;
+};
+
+const SEARCH_CACHE_TTL_MS = 3 * 24 * 60 * 60 * 1000;
+const MIN_CACHED_RESOURCES = 3;
+
+const findCachedSearch = async (topic: string) => {
+  const recent = await prisma.searchHistory.findFirst({
+    where: {
+      query: { equals: topic.trim(), mode: "insensitive" },
+      createdAt: { gte: new Date(Date.now() - SEARCH_CACHE_TTL_MS) },
+      resources: { some: { source: "gemini" } },
+    },
+    orderBy: { createdAt: "desc" },
+    include: { resources: { orderBy: { createdAt: "asc" } } },
+  });
+  return recent && recent.resources.length >= MIN_CACHED_RESOURCES ? recent.resources : null;
+};
+
+/** Give the search back when the AI call fails, so users are not charged for errors. */
+const refundDailySearchQuota = async (userId: string): Promise<void> => {
+  await prisma.user
+    .updateMany({
+      where: { id: userId, dailySearchCount: { gt: 0 } },
+      data: { dailySearchCount: { decrement: 1 } },
+    })
+    .catch((error) => console.error("Quota refund failed:", error));
+};
+
 const normalizeGeneratedResource = (resource: unknown): GeneratedResource | null => {
   if (!resource || typeof resource !== "object") return null;
 
@@ -160,7 +194,7 @@ const isBlockedIpv6Address = (address: string): boolean => {
 };
 
 const isBlockedNetworkAddress = (address: string): boolean => {
-  const ipVersion = net.isIP(address);
+  const ipVersion = isIP(address);
   if (ipVersion === 4) return isBlockedIpv4Address(address);
   if (ipVersion === 6) return isBlockedIpv6Address(address);
   return true;
@@ -181,17 +215,12 @@ const isPublicHttpUrl = async (url: URL): Promise<boolean> => {
   const hostname = getHostnameForNetworkCheck(url.hostname);
   if (isBlockedHostname(hostname)) return false;
 
-  const literalIpVersion = net.isIP(hostname);
+  const literalIpVersion = isIP(hostname);
   if (literalIpVersion) {
     return !isBlockedNetworkAddress(hostname);
   }
 
-  try {
-    const addresses = await dns.lookup(hostname, { all: true, verbatim: false });
-    return addresses.length > 0 && addresses.every(({ address }) => !isBlockedNetworkAddress(address));
-  } catch {
-    return false;
-  }
+  return resolvesToPublicAddresses(hostname, (address) => !isBlockedNetworkAddress(address));
 };
 
 const fetchUrlHeaders = async (
@@ -268,6 +297,38 @@ export const searchResources = async (req: AuthenticatedRequest, res: Response):
       return;
     }
 
+    // Serve a recent identical search from the cache: no Gemini call, no quota used.
+    const cached = await findCachedSearch(topic);
+    if (cached) {
+      const searchHistory = await prisma.searchHistory.create({
+        data: {
+          query: topic,
+          userId,
+          resources: {
+            create: cached.map((r) => ({
+              title: r.title,
+              description: r.description,
+              url: r.url,
+              type: r.type,
+              source: r.source,
+            })),
+          },
+        },
+        include: { resources: true },
+      });
+      await prisma.user.update({ where: { id: userId }, data: { searchCount: { increment: 1 } } });
+      background(
+        prisma.userAnalytics.upsert({
+          where: { userId },
+          update: { totalSearches: { increment: 1 }, lastActivity: new Date() },
+          create: { userId, totalSearches: 1, lastActivity: new Date() },
+        }),
+        "analytics update"
+      );
+      res.status(200).json({ resources: searchHistory.resources, cached: true });
+      return;
+    }
+
     const quota = await consumeDailySearchQuota(userId);
     if (!quota.allowed) {
       if (quota.reason === "missing-user") {
@@ -310,16 +371,24 @@ Return the result strictly as a JSON array of objects with the following keys:
 
 Do not include any markdown formatting or extra conversational text, output only the raw JSON array.`;
 
-    const response = await geminiKeyManager.generateContent(prompt, "gemini-2.5-flash");
+    let response;
+    try {
+      response = await geminiKeyManager.generateContent(prompt, "gemini-2.5-flash", { json: true });
+    } catch (error) {
+      console.error("Gemini request failed:", error);
+      await refundDailySearchQuota(userId);
+      res.status(503).json({ error: "The AI service is busy right now. Please try again in a moment." });
+      return;
+    }
 
-    let jsonText = response.text || "[]";
-    jsonText = jsonText.replace(/^```json/g, "").replace(/```$/g, "").trim();
+    const jsonText = extractJsonArray(response.text || "[]");
 
     let rawResources: unknown[] = [];
     try {
       rawResources = JSON.parse(jsonText);
     } catch (e) {
       console.error("Failed to parse Gemini response", jsonText);
+      await refundDailySearchQuota(userId);
       res.status(500).json({ error: "Failed to generate resources from AI" });
       return;
     }
@@ -328,9 +397,15 @@ Do not include any markdown formatting or extra conversational text, output only
       rawResources = [];
     }
 
+    const seenUrls = new Set<string>();
     const generatedResources = rawResources
       .map(normalizeGeneratedResource)
-      .filter((resource): resource is GeneratedResource => resource !== null);
+      .filter((resource): resource is GeneratedResource => {
+        if (!resource || seenUrls.has(resource.url)) return false;
+        seenUrls.add(resource.url);
+        return true;
+      })
+      .slice(0, 10);
 
     // Option A: Validate each URL concurrently to filter out hallucinated/broken links
     const validationResults = await Promise.all(
@@ -366,9 +441,9 @@ Do not include any markdown formatting or extra conversational text, output only
       },
     });
 
-    // Increment analytics non-blockingly
-    prisma.userAnalytics
-      .upsert({
+    // Increment analytics after the response
+    background(
+      prisma.userAnalytics.upsert({
         where: { userId },
         update: {
           totalSearches: { increment: 1 },
@@ -379,8 +454,9 @@ Do not include any markdown formatting or extra conversational text, output only
           totalSearches: 1,
           lastActivity: new Date(),
         },
-      })
-      .catch((err) => console.error("Analytics update error:", err));
+      }),
+      "analytics update"
+    );
 
     res.status(200).json({ resources: searchHistory.resources });
   } catch (error) {
@@ -399,9 +475,13 @@ export const getHistory = async (req: AuthenticatedRequest, res: Response): Prom
     }
 
     // Scope to the authenticated user strictly
+    const limitParam = Number.parseInt(String(req.query.limit ?? ""), 10);
+    const take = Number.isFinite(limitParam) && limitParam > 0 ? Math.min(limitParam, 100) : 50;
+
     const history = await prisma.searchHistory.findMany({
       where: { userId },
       orderBy: { createdAt: "desc" },
+      take,
       include: {
         resources: true,
       },
